@@ -1,383 +1,332 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { querySurveyRecords } from './services/surveyService'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
-import esriConfig from '@arcgis/core/config'
-
-const displayFields =
-  import.meta.env.VITE_DISPLAY_FIELDS?.split(',')
-    .map((field) => field.trim())
-    .filter(Boolean) ?? []
-
-const layerUrl = import.meta.env.VITE_SURVEY_LAYER_URL ?? ''
-const caseField = import.meta.env.VITE_CASE_NUMBER_FIELD ?? ''
-const dateField = import.meta.env.VITE_DATE_FIELD ?? 'CreationDate'
-const envOrderBy = import.meta.env.VITE_ORDER_BY
-const portalUrl = (import.meta.env.VITE_ARCGIS_PORTAL_URL ?? 'https://www.arcgis.com').trim()
-const clientId = import.meta.env.VITE_ARCGIS_CLIENT_ID ?? ''
-esriConfig.apiKey = import.meta.env.ESRI_API_KEY
-
-
-const layerConfig = {
-  layerUrl,
-  caseField,
-  dateField,
-  displayFields,
-  maxRecords: Number.parseInt(import.meta.env.VITE_MAX_RECORDS ?? '1000', 10) || 1000,
-  orderBy: envOrderBy ?? (dateField ? `${dateField} DESC` : ''),
-  portalUrl,
-  clientId,
-}
-
-const initialFilters = {
-  caseNumber: '',
-  startDate: '',
-  endDate: '',
-}
+import { fetchCaseMetadataForEntries } from './services/caseMetadataService'
 
 function App() {
-  const [filters, setFilters] = useState(() => ({ ...initialFilters }))
+  const [headers, setHeaders] = useState([])
   const [records, setRecords] = useState([])
-  const [fields, setFields] = useState([])
+  const [fileName, setFileName] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [lastUpdated, setLastUpdated] = useState(null)
-  const [authStatus, setAuthStatus] = useState(
-    layerConfig.clientId ? 'checking' : 'disabled'
+  const [caseMetadata, setCaseMetadata] = useState(() => new Map())
+  const [metadataLoading, setMetadataLoading] = useState(false)
+  const [metadataError, setMetadataError] = useState('')
+  const fileInputRef = useRef(null)
+
+  const columns = useMemo(() => headers, [headers])
+  const hasData = records.length > 0
+  const fieldNames = useMemo(() => resolveFieldNames(headers), [headers])
+  const groupedCases = useMemo(
+    () => groupRecordsByCase(records, fieldNames.caseNumber),
+    [records, fieldNames.caseNumber]
   )
-
-  const canQuery = Boolean(layerConfig.layerUrl)
-  const caseFilterEnabled = Boolean(layerConfig.caseField)
-  const dateFilterEnabled = Boolean(layerConfig.dateField)
-  const authEnabled = authStatus !== 'disabled'
-
-  const columns = useMemo(() => {
-    const fieldMap = new Map(fields.map((field) => [field.name, field]))
-
-    const toColumn = (name) => ({
-      name,
-      alias: fieldMap.get(name)?.alias ?? name,
-    })
-
-    if (layerConfig.displayFields.length > 0) {
-      return layerConfig.displayFields.map(toColumn)
-    }
-
-    if (fields.length > 0) {
-      return fields.map((field) => ({
-        name: field.name,
-        alias: field.alias ?? field.name,
-      }))
-    }
-
-    if (records.length > 0) {
-      return Object.keys(records[0]).map(toColumn)
-    }
-
-    return []
-  }, [fields, records])
-
-  const fieldTypeLookup = useMemo(() => {
-    return fields.reduce((acc, field) => {
-      acc[field.name] = field.type
-      return acc
-    }, {})
-  }, [fields])
+  const canGroupByCase = Boolean(fieldNames.caseNumber)
+  const caseCount = groupedCases.length
+  const resultsSummary = loading
+    ? 'Processing CSV...'
+    : hasData
+    ? canGroupByCase
+      ? `Showing ${records.length} response${records.length === 1 ? '' : 's'} across ${caseCount} case${caseCount === 1 ? '' : 's'}`
+      : `Showing ${records.length} record${records.length === 1 ? '' : 's'}`
+    : 'No records loaded yet'
 
   useEffect(() => {
-    let cancelled = false
-
-    if (!layerConfig.clientId) {
-      setAuthStatus('disabled')
+    if (!canGroupByCase || groupedCases.length === 0) {
+      setCaseMetadata((prev) => (prev.size === 0 ? prev : new Map()))
+      setMetadataError((prev) => (prev ? '' : prev))
+      setMetadataLoading(false)
       return
     }
 
-    return () => {
-      cancelled = true
+    let isCancelled = false
+    const controller = new AbortController()
+
+    const entries = groupedCases
+      .map((group) => ({
+        caseKey: group.caseKey,
+        caseNumber: group.caseValue,
+      }))
+      .filter((entry) => entry.caseNumber && entry.caseNumber !== 'Unknown case')
+
+    if (entries.length === 0) {
+      setCaseMetadata((prev) => (prev.size === 0 ? prev : new Map()))
+      setMetadataError((prev) => (prev ? '' : prev))
+      setMetadataLoading(false)
+      return () => {
+        isCancelled = true
+        controller.abort()
+      }
     }
-  }, [layerConfig.clientId, layerConfig.portalUrl])
 
-  const fetchRecords = useCallback(
-    async (filterOptions) => {
-      if (!canQuery) {
-        return
+    setCaseMetadata(new Map())
+    setMetadataLoading(true)
+    setMetadataError('')
+
+    fetchCaseMetadataForEntries(entries, { signal: controller.signal })
+      .then(({ metadata, failures }) => {
+        if (isCancelled) {
+          return
+        }
+
+        setCaseMetadata(metadata)
+
+        if (failures.length > 0) {
+          const failedCount = failures.length
+          const totalCount = entries.length
+          const message =
+            failedCount === totalCount
+              ? 'Unable to load case details from the GIS service.'
+              : 'Some case details could not be retrieved from the GIS service.'
+          setMetadataError(message)
+        }
+      })
+      .catch((err) => {
+        if (isCancelled || err?.name === 'AbortError') {
+          return
+        }
+        console.error(err)
+        setCaseMetadata(new Map())
+        setMetadataError('Unable to load case details from the GIS service.')
+      })
+      .finally(() => {
+        if (!isCancelled) {
+          setMetadataLoading(false)
+        }
+      })
+
+    return () => {
+      isCancelled = true
+      controller.abort()
+    }
+  }, [canGroupByCase, groupedCases])
+
+  const handleFileChange = useCallback((event) => {
+    const file = event.target.files?.[0]
+
+    if (!file) {
+      return
+    }
+
+    setError('')
+
+    if (!file.name.toLowerCase().endsWith('.csv')) {
+      setError('Please upload a .csv file exported from the survey.')
+      if (fileInputRef.current) {
+        fileInputRef.current.value = ''
       }
+      return
+    }
 
-      if (authEnabled && authStatus !== 'authenticated') {
-        setError('Sign in to ArcGIS Online to view survey data.')
-        return
-      }
+    setLoading(true)
 
-      setLoading(true)
-      setError('')
+    const reader = new FileReader()
 
+    reader.onload = () => {
       try {
-        const { features, fields: fieldMetadata } = await querySurveyRecords({
-          layerUrl: layerConfig.layerUrl,
-          caseField: layerConfig.caseField,
-          caseNumber: filterOptions.caseNumber,
-          dateField: layerConfig.dateField,
-          startDate: filterOptions.startDate,
-          endDate: filterOptions.endDate,
-          outFields:
-            layerConfig.displayFields.length > 0 ? layerConfig.displayFields : ['*'],
-          orderByFields: layerConfig.orderBy ? [layerConfig.orderBy] : undefined,
-          maxRecords: layerConfig.maxRecords,
+        const rawText = typeof reader.result === 'string' ? reader.result : ''
+        const text = rawText.replace(/^\uFEFF/, '')
+        const { headers: parsedHeaders, rows } = parseCsv(text)
+
+        if (parsedHeaders.length === 0) {
+          throw new Error('The CSV file does not have a header row.')
+        }
+
+        const filteredRows = rows.filter((row) =>
+          row.some((cell) => (cell ?? '').trim() !== '')
+        )
+
+        if (filteredRows.length === 0) {
+          throw new Error('No data rows found in the uploaded CSV.')
+        }
+
+        const parsedRecords = filteredRows.map((row) => {
+          const record = {}
+          parsedHeaders.forEach((header, index) => {
+            record[header] = row[index] ?? ''
+          })
+          return record
         })
 
-        setRecords(features)
-        setFields(fieldMetadata)
+        setHeaders(parsedHeaders)
+        setRecords(parsedRecords)
+        setFileName(file.name)
         setLastUpdated(new Date())
       } catch (err) {
         console.error(err)
-        const message =
-          err?.details?.httpStatus === 499
-            ? 'ArcGIS authentication required to access this survey layer.'
-            : err instanceof Error
-              ? err.message
-              : 'Something went wrong while loading survey data.'
-        setError(message)
+        setError(err instanceof Error ? err.message : 'Failed to read the CSV file.')
+        setHeaders([])
+        setRecords([])
+        setFileName('')
+        setLastUpdated(null)
       } finally {
         setLoading(false)
-      }
-    },
-    [authEnabled, authStatus, canQuery]
-  )
-
-  useEffect(() => {
-    if (!canQuery) {
-      return
-    }
-
-    if (authEnabled && authStatus !== 'authenticated') {
-      return
-    }
-
-    fetchRecords({ ...initialFilters })
-  }, [authEnabled, authStatus, canQuery, fetchRecords])
-
-  const handleChange = (event) => {
-    const { name, value } = event.target
-    setFilters((prev) => ({
-      ...prev,
-      [name]: value,
-    }))
-  }
-
-  const validateDates = () => {
-    if (filters.startDate && filters.endDate) {
-      const start = new Date(filters.startDate)
-      const end = new Date(filters.endDate)
-
-      if (start > end) {
-        setError('Start date must be before the end date.')
-        return false
+        if (fileInputRef.current) {
+          fileInputRef.current.value = ''
+        }
       }
     }
-    return true
-  }
 
-  const handleSubmit = async (event) => {
-    event.preventDefault()
-
-    if (!validateDates()) {
-      return
-    }
-
-    await fetchRecords(filters)
-  }
-
-  const handleReset = async () => {
-    setFilters({ ...initialFilters })
-    setError('')
-    await fetchRecords({ ...initialFilters })
-  }
-
-  const handlePrint = () => {
-    window.print()
-  }
-
-  const handleSignIn = async () => {
-    setError('')
-
-    try {
-      setAuthStatus('authenticating')
-      await signInToArcGIS(layerConfig.portalUrl)
-      setAuthStatus('authenticated')
-      await fetchRecords(filters)
-    } catch (err) {
-      console.error(err)
-      setAuthStatus('unauthenticated')
-      if (err?.message?.includes('User closed the popup')) {
-        setError('Sign-in was cancelled. Try again to view protected survey data.')
-      } else {
-        setError('ArcGIS sign-in failed.')
+    reader.onerror = () => {
+      setError('Unable to read the selected file. Please try again.')
+      setLoading(false)
+      if (fileInputRef.current) {
+        fileInputRef.current.value = ''
       }
     }
-  }
 
-  const handleSignOut = async () => {
-    signOutOfArcGIS()
-    setAuthStatus('unauthenticated')
+    reader.readAsText(file)
+  }, [])
+
+  const handleClear = useCallback(() => {
+    setHeaders([])
     setRecords([])
-    setFields([])
+    setFileName('')
+    setError('')
     setLastUpdated(null)
-  }
+    setCaseMetadata(new Map())
+    setMetadataError('')
+    setMetadataLoading(false)
+    if (fileInputRef.current) {
+      fileInputRef.current.value = ''
+    }
+  }, [])
 
-  const showSignInButton =
-    authEnabled &&
-    (authStatus === 'unauthenticated' || authStatus === 'error' || authStatus === 'checking')
+  const handlePrint = useCallback(() => {
+    if (hasData) {
+      window.print()
+    }
+  }, [hasData])
 
   return (
     <div className="app">
       <header className="app__header">
         <div>
-          <h1>Survey123 Case Lookup</h1>
+          <h1>Printable zoning comments</h1>
           <p className="app__subtitle">
-            Query survey responses from ArcGIS Online with optional filters and print-ready
-            results.
+            Upload the exported CSV to review case responses and generate printable packets.
           </p>
         </div>
+
         <div className="app__actions">
-          {authEnabled && authStatus === 'authenticated' && (
-            <button type="button" className="button button--ghost" onClick={handleSignOut}>
-              Sign out
-            </button>
-          )}
-          {showSignInButton && (
-            <button
-              type="button"
-              className="button button--secondary"
-              onClick={handleSignIn}
-              disabled={authStatus === 'authenticating' || authStatus === 'checking'}
-            >
-              {authStatus === 'authenticating' ? 'Signing in…' : 'Sign in'}
-            </button>
-          )}
-          <button type="button" className="button button--secondary" onClick={handlePrint}>
-            Print
-          </button>
-        </div>
-      </header>
-
-      {!canQuery && (
-        <div className="alert alert--warning">
-          Configure the ArcGIS layer URL in <code>.env</code> before querying data.
-        </div>
-      )}
-
-      {authEnabled && authStatus === 'checking' && (
-        <div className="alert alert--info">Checking ArcGIS sign-in status…</div>
-      )}
-
-      {authEnabled && authStatus === 'unauthenticated' && (
-        <div className="alert alert--info">
-          This Survey123 layer is protected. Sign in to ArcGIS Online to load responses.
-        </div>
-      )}
-
-      {error && <div className="alert alert--error">{error}</div>}
-
-      <form className="filter-form" onSubmit={handleSubmit}>
-        <div className="filter-form__group">
-          <label htmlFor="caseNumber">Case number</label>
-          <input
-            id="caseNumber"
-            name="caseNumber"
-            type="text"
-            placeholder={
-              caseFilterEnabled
-                ? 'e.g. 23-000123'
-                : 'Set VITE_CASE_NUMBER_FIELD to enable case search'
-            }
-            value={filters.caseNumber}
-            onChange={handleChange}
-            disabled={!caseFilterEnabled}
-          />
-        </div>
-
-        <div className="filter-form__group">
-          <label htmlFor="startDate">Start date</label>
-          <input
-            id="startDate"
-            name="startDate"
-            type="date"
-            value={filters.startDate}
-            onChange={handleChange}
-            disabled={!dateFilterEnabled}
-          />
-        </div>
-
-        <div className="filter-form__group">
-          <label htmlFor="endDate">End date</label>
-          <input
-            id="endDate"
-            name="endDate"
-            type="date"
-            value={filters.endDate}
-            onChange={handleChange}
-            disabled={!dateFilterEnabled}
-          />
-        </div>
-
-        <div className="filter-form__actions">
           <button
             className="button"
-            type="submit"
-            disabled={
-              loading || !canQuery || (authEnabled && authStatus !== 'authenticated')
-            }
+            type="button"
+            onClick={handlePrint}
+            disabled={!hasData || loading}
           >
-            {loading ? 'Loading…' : 'Apply filters'}
+            Print cases
           </button>
           <button
             className="button button--ghost"
             type="button"
-            onClick={handleReset}
-            disabled={loading || (authEnabled && authStatus !== 'authenticated')}
+            onClick={handleClear}
+            disabled={(!hasData && !fileName) || loading}
           >
-            Reset
+            Clear data
           </button>
+        </div>
+      </header>
+
+      {error && <div className="alert alert--error">{error}</div>}
+
+      {!hasData && !error && (
+        <div className="alert alert--info">
+          Download the zoning comments as a CSV from ArcGIS, then upload it below to
+          view and print the records.
+        </div>
+      )}
+
+      <form className="filter-form" onSubmit={(event) => event.preventDefault()}>
+        <div className="filter-form__group">
+          <label htmlFor="csvFile">Upload CSV file</label>
+          <input
+            ref={fileInputRef}
+            id="csvFile"
+            name="csvFile"
+            type="file"
+            accept=".csv,text/csv"
+            onChange={handleFileChange}
+            disabled={loading}
+          />
+        </div>
+
+        <div className="filter-form__group">
+          <label htmlFor="selectedFile">Selected file</label>
+          <input
+            id="selectedFile"
+            type="text"
+            readOnly
+            value={fileName}
+            placeholder="No file selected"
+          />
         </div>
       </form>
 
       <section className="results">
         <header className="results__header">
-          <span>
-            {loading
-              ? 'Fetching records…'
-              : `Showing ${records.length} result${records.length === 1 ? '' : 's'}`}
-          </span>
+          <span>{resultsSummary}</span>
           {lastUpdated && (
             <span className="results__timestamp">
-              Last updated {lastUpdated.toLocaleString()}
+              Loaded {lastUpdated.toLocaleString()}
+              {fileName ? ` from ${fileName}` : ''}
             </span>
           )}
         </header>
 
-        <div className="results__table-wrapper">
-          {records.length > 0 ? (
-            <table className="results__table">
-              <thead>
-                <tr>
-                  {columns.map((column) => (
-                    <th key={column.name}>{column.alias}</th>
+        <div className="results__content">
+          {hasData ? (
+            canGroupByCase ? (
+              <>
+                {metadataLoading && (
+                  <div className="alert alert--info results__alert">
+                    Loading case details from the GIS service...
+                  </div>
+                )}
+                {metadataError && !metadataLoading && (
+                  <div className="alert alert--warning results__alert">{metadataError}</div>
+                )}
+                <div className="case-list">
+                  {groupedCases.map((group, index) => (
+                    <CasePrintGroup
+                      key={`${group.caseKey}-${index}`}
+                      group={group}
+                      fieldNames={fieldNames}
+                      metadata={caseMetadata.get(group.caseKey) ?? null}
+                    />
                   ))}
-                </tr>
-              </thead>
-              <tbody>
-                {records.map((record, idx) => (
-                  <tr key={`row-${idx}`}>
-                    {columns.map((column) => (
-                      <td key={`${idx}-${column.name}`}>
-                        {formatCellValue(record[column.name], fieldTypeLookup[column.name])}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="alert alert--warning results__alert">
+                  The uploaded CSV does not include a recognizable case number column, so
+                  the flat table view is shown instead.
+                </div>
+                <div className="results__table-wrapper">
+                  <table className="results__table">
+                    <thead>
+                      <tr>
+                        {columns.map((column) => (
+                          <th key={column}>{column}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {records.map((record, rowIndex) => (
+                        <tr key={`row-${rowIndex}`}>
+                          {columns.map((column) => (
+                            <td key={`${rowIndex}-${column}`}>{formatCellValue(record[column])}</td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )
           ) : (
-            <div className="results__empty">No records found for the current filters.</div>
+            <div className="results__empty">Upload a CSV file to see results.</div>
           )}
         </div>
       </section>
@@ -385,27 +334,474 @@ function App() {
   )
 }
 
-function formatCellValue(value, fieldType) {
-  if (value === null || value === undefined) {
-    return '—'
+function CasePrintGroup({ group, fieldNames, metadata }) {
+  if (!group || group.records.length === 0) {
+    return null
   }
 
-  if (fieldType === 'esriFieldTypeDate') {
-    const epoch = typeof value === 'number' ? value : Number(value)
-    if (!Number.isNaN(epoch)) {
-      return new Date(epoch).toLocaleString()
+  const firstRecord = group.records[0]
+  const caseName =
+    getRecordValue(firstRecord, fieldNames.caseName) ||
+    metadata?.projectType ||
+    metadata?.projectDescription ||
+    ''
+  const caseDescription =
+    getRecordValue(firstRecord, fieldNames.caseDescription) || metadata?.projectDescription || ''
+  const pcHearingDate =
+    getRecordValue(firstRecord, fieldNames.pcHearingDate) || metadata?.pcHearingDate || ''
+  const ccHearingDate =
+    getRecordValue(firstRecord, fieldNames.ccHearingDate) || metadata?.ccHearingDate || ''
+  const plannerName =
+    getRecordValue(firstRecord, fieldNames.plannerName) || metadata?.plannerName || ''
+
+  const headerItems = [
+    {
+      label: 'Case Number',
+      value: group.caseValue || '—',
+      emphasis: true,
+    },
+    { label: 'PC Hearing Date', value: pcHearingDate || '—' },
+    { label: 'CC Hearing Date', value: ccHearingDate || '—' },
+    { label: 'Planner Name', value: plannerName || '—' },
+  ]
+
+  const summaryLines = []
+  if (caseDescription && caseDescription !== caseName) {
+    summaryLines.push({ id: 'caseDescription', type: 'text', text: caseDescription })
+  }
+
+
+  return (
+    <section className="case-card">
+      <header className="case-card__top">
+        {headerItems.map((item) => (
+          <div
+            key={item.label}
+            className={`case-card__top-item${item.emphasis ? ' case-card__top-item--emphasis' : ''}`}
+          >
+            <span className="case-card__top-label">{item.label}</span>
+            <span className="case-card__top-value">{item.value}</span>
+            {item.secondaryValue && (
+              <span className="case-card__top-subvalue">
+                {item.secondaryLabel ? (
+                  <>
+                    <span className="case-card__top-subvalue-label">{item.secondaryLabel}:</span>
+                    {item.secondaryValue}
+                  </>
+                ) : (
+                  item.secondaryValue
+                )}
+              </span>
+            )}
+          </div>
+        ))}
+      </header>
+      {summaryLines.length > 0 && (
+        <div className="case-card__summary">
+          {summaryLines.map((line) =>
+            line.type === 'title' ? (
+              <h3 key={line.id} className="case-card__summary-title">
+                {line.text}
+              </h3>
+            ) : (
+              <p key={line.id} className="case-card__summary-text">
+                {line.text}
+              </p>
+            )
+          )}
+        </div>
+      )}
+      <div className="case-card__responses">
+        {group.records.map((record, index) => {
+          const respondentName = getRespondentName(record, fieldNames)
+          const creationDate = getRecordValue(record, fieldNames.creationDate)
+          const position = getRecordValue(record, fieldNames.position)
+          const email = getRecordValue(record, fieldNames.email)
+          const phone = getRecordValue(record, fieldNames.phone)
+          const comment = getRecordValue(record, fieldNames.comment)
+          const addressLines = buildAddressLines(record, fieldNames)
+
+          return (
+            <article key={`${group.caseKey}-response-${index}`} className="case-card__response">
+              <div className="case-card__response-left">
+                {respondentName && (
+                  <span className="case-card__response-name">{respondentName}</span>
+                )}
+                {creationDate && (
+                  <span className="case-card__response-date">{creationDate}</span>
+                )}
+              </div>
+              <div className="case-card__response-card">
+                {position && <div className="case-card__response-position">{position}</div>}
+                {(email || phone) && (
+                  <div className="case-card__response-contacts">
+                    {email && (
+                      <div className="case-card__response-contact">
+                        <span className="case-card__detail-label">Email</span>
+                        <span className="case-card__detail-value">{email}</span>
+                      </div>
+                    )}
+                    {phone && (
+                      <div className="case-card__response-contact">
+                        <span className="case-card__detail-label">Phone</span>
+                        <span className="case-card__detail-value">{phone}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+                {addressLines.length > 0 && (
+                  <address className="case-card__response-address">
+                    {addressLines.map((line, lineIndex) => (
+                      <span key={`${group.caseKey}-response-${index}-address-${lineIndex}`}>
+                        {line}
+                      </span>
+                    ))}
+                  </address>
+                )}
+                {comment && <p className="case-card__comment">{comment}</p>}
+              </div>
+            </article>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
+function resolveFieldNames(headers) {
+  if (!headers || headers.length === 0) {
+    return {
+      caseNumber: null,
+      caseName: null,
+      caseDescription: null,
+      pcHearingDate: null,
+      ccHearingDate: null,
+      plannerName: null,
+      creationDate: null,
+      respondentName: null,
+      respondentFirstName: null,
+      respondentLastName: null,
+      submittedAt: null,
+      position: null,
+      email: null,
+      phone: null,
+      address: null,
+      address2: null,
+      city: null,
+      state: null,
+      postalCode: null,
+      country: null,
+      comment: null,
     }
   }
 
-  if (typeof value === 'number') {
-    return Number.isInteger(value) ? value.toString() : value.toLocaleString()
+  const entries = headers.map((header) => ({
+    original: header,
+    normalized: normalizeHeader(header),
+  }))
+
+  const findField = (synonyms = [], keywordSets = []) => {
+    for (const synonym of synonyms) {
+      const normalized = normalizeHeader(synonym)
+      const match = entries.find((entry) => entry.normalized === normalized)
+      if (match) {
+        return match.original
+      }
+    }
+
+    for (const keywords of keywordSets) {
+      const normalizedKeywords = keywords.map((keyword) => normalizeHeader(keyword))
+      const match = entries.find((entry) =>
+        normalizedKeywords.every((keyword) => entry.normalized.includes(keyword))
+      )
+      if (match) {
+        return match.original
+      }
+    }
+
+    return null
   }
 
-  if (value instanceof Date) {
-    return value.toLocaleString()
+  return {
+    caseNumber: findField(
+      ['Case Number', 'CaseNumber', 'Case #', 'Case No', 'Case_No', 'CaseID', 'Case Id'],
+      [['case', 'number'], ['case', 'id']]
+    ),
+    caseName: findField(['Case Name', 'Case Title', 'Case_Name', 'CaseTitle', 'Zoning Case']),
+    caseDescription: findField(
+      ['Case Description', 'Case Summary', 'Description', 'Case Overview', 'Summary'],
+      [['case', 'description']]
+    ),
+    pcHearingDate: findField(
+      ['PC Hearing Date', 'Plan Commission Hearing Date', 'Planning Commission Hearing Date'],
+      [['pc', 'hearing', 'date'], ['plan', 'commission', 'date']]
+    ),
+    ccHearingDate: findField(
+      ['CC Hearing Date', 'City Council Hearing Date'],
+      [['cc', 'hearing', 'date'], ['city', 'council', 'date']]
+    ),
+    plannerName: findField(['Planner Name', 'Planner', 'Case Planner', 'Staff Planner']),
+    creationDate: findField(
+      ['CreationDate', 'Created Date', 'Creation Date', 'Case Created Date', 'Created On', 'Case Created On'],
+      [['created', 'date'], ['creation', 'date']]
+    ),
+    respondentName: findField(['Respondent Name', 'Full Name', 'Name', 'Contact Name']),
+    respondentFirstName: findField(['First Name', 'Respondent First Name', 'Given Name']),
+    respondentLastName: findField(['Last Name', 'Respondent Last Name', 'Surname']),
+    position: findField(
+      ['Position', 'Stance', 'For or Against', 'For/Against', 'Support/Oppose'],
+      [['for', 'against'], ['support', 'oppose']]
+    ),
+    email: findField(['Email', 'Email Address', 'E-mail', 'Primary Email']),
+    phone: findField(['Phone', 'Phone Number', 'Primary Phone', 'Contact Phone']),
+    address: findField(['Address', 'Street Address', 'Mailing Address', 'Address 1']),
+    address2: findField(['Address 2', 'Street Address 2', 'Mailing Address 2', 'Apt/Suite']),
+    city: findField(['City', 'Municipality', 'Town']),
+    state: findField(['State', 'Province', 'Region']),
+    postalCode: findField(['Zip', 'Zip Code', 'Postal Code', 'Post Code']),
+    country: findField(['Country']),
+    comment: findField(
+      [
+        'Comment',
+        'Comments',
+        'Response',
+        'Public Comments',
+        'Additional Comments',
+        'Please Provide Comments',
+      ],
+      [['comment']]
+    ),
+  }
+}
+
+function normalizeHeader(value) {
+  return (value ?? '').toString().toLowerCase().replace(/[^a-z0-9]/g, '')
+}
+
+function groupRecordsByCase(records, caseField) {
+  if (!caseField) {
+    return []
+  }
+
+  const groups = []
+  const lookup = new Map()
+
+  records.forEach((record, index) => {
+    const rawValue = record?.[caseField]
+    const displayValue = formatCellValue(rawValue).trim()
+    const caseValue = displayValue || 'Unknown case'
+    const caseKeyBase = normalizeHeader(caseValue) || `case${index}`
+
+    let group = lookup.get(caseKeyBase)
+
+    if (!group) {
+      group = { caseValue, caseKey: caseKeyBase, records: [] }
+      lookup.set(caseKeyBase, group)
+      groups.push(group)
+    }
+
+    group.records.push(record)
+  })
+
+  return groups
+}
+
+function getRecordValue(record, fieldName) {
+  if (!record || !fieldName) {
+    return ''
+  }
+
+  return formatCellValue(record[fieldName]).trim()
+}
+
+function getCaseCreatedAt(records, creationField) {
+  if (!creationField || !records || records.length === 0) {
+    return ''
+  }
+
+  let bestTimestamp = null
+  let bestFormatted = ''
+  let fallback = ''
+
+  records.forEach((record) => {
+    const rawValue = getRecordValue(record, creationField)
+
+    if (!rawValue) {
+      return
+    }
+
+    const parsed = Date.parse(rawValue)
+
+    if (!Number.isNaN(parsed)) {
+      if (bestTimestamp === null || parsed < bestTimestamp) {
+        bestTimestamp = parsed
+        try {
+          bestFormatted = new Date(parsed).toLocaleString(undefined, {
+            dateStyle: 'long',
+            timeStyle: 'short',
+          })
+        } catch (error) {
+          console.warn('Unable to format case creation date using locale options.', error)
+          bestFormatted = new Date(parsed).toLocaleString()
+        }
+      }
+    } else if (!fallback) {
+      fallback = rawValue
+    }
+  })
+
+  if (bestTimestamp !== null && bestFormatted) {
+    return bestFormatted
+  }
+
+  return fallback
+}
+
+function getRespondentName(record, fieldNames) {
+  const direct = getRecordValue(record, fieldNames?.respondentName)
+  if (direct) {
+    return direct
+  }
+
+  const parts = [
+    getRecordValue(record, fieldNames?.respondentFirstName),
+    getRecordValue(record, fieldNames?.respondentLastName),
+  ].filter(Boolean)
+
+  return parts.join(' ')
+}
+
+function buildAddressLines(record, fieldNames) {
+  const lines = []
+
+  const primary = getRecordValue(record, fieldNames?.address)
+  const secondary = getRecordValue(record, fieldNames?.address2)
+  const cityStatePostal = buildCityStatePostalLine(record, fieldNames)
+  const country = getRecordValue(record, fieldNames?.country)
+
+  if (primary) {
+    lines.push(primary)
+  }
+  if (secondary) {
+    lines.push(secondary)
+  }
+  if (cityStatePostal) {
+    lines.push(cityStatePostal)
+  }
+  if (country) {
+    lines.push(country)
+  }
+
+  return lines
+}
+
+function buildCityStatePostalLine(record, fieldNames) {
+  const city = getRecordValue(record, fieldNames?.city)
+  const state = getRecordValue(record, fieldNames?.state)
+  const postal = getRecordValue(record, fieldNames?.postalCode)
+
+  if (!city && !state && !postal) {
+    return ''
+  }
+
+  const cityPart = city || ''
+  const statePostal = [state, postal].filter(Boolean).join(' ')
+
+  return [cityPart, statePostal].filter(Boolean).join(', ')
+}
+
+function formatCellValue(value) {
+  if (value === null || value === undefined) {
+    return ''
   }
 
   return String(value)
+}
+
+function parseCsv(text) {
+  const rows = []
+  let currentField = ''
+  let currentRow = []
+  let insideQuotes = false
+
+  const pushField = () => {
+    currentRow.push(currentField)
+    currentField = ''
+  }
+
+  const pushRow = () => {
+    pushField()
+    rows.push(currentRow)
+    currentRow = []
+  }
+
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]
+
+    if (insideQuotes) {
+      if (char === '"') {
+        if (text[index + 1] === '"') {
+          currentField += '"'
+          index += 1
+        } else {
+          insideQuotes = false
+        }
+      } else {
+        currentField += char
+      }
+      continue
+    }
+
+    if (char === '"') {
+      insideQuotes = true
+      continue
+    }
+
+    if (char === ',') {
+      pushField()
+      continue
+    }
+
+    if (char === '\r') {
+      if (text[index + 1] === '\n') {
+        pushRow()
+        index += 1
+      } else {
+        pushRow()
+      }
+      continue
+    }
+
+    if (char === '\n') {
+      pushRow()
+      continue
+    }
+
+    currentField += char
+  }
+
+  if (insideQuotes) {
+    throw new Error('CSV ended before a closing quote was found.')
+  }
+
+  if (currentField !== '' || currentRow.length > 0) {
+    pushField()
+    rows.push(currentRow)
+  }
+
+  if (rows.length === 0) {
+    return { headers: [], rows: [] }
+  }
+
+  const headerRow = rows[0]
+  const headers = headerRow.map((header, index) => {
+    const trimmed = header?.trim()
+    return trimmed ? trimmed : `Column ${index + 1}`
+  })
+
+  const dataRows = rows.slice(1)
+
+  return { headers, rows: dataRows }
 }
 
 export default App
