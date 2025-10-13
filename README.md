@@ -1,0 +1,53 @@
+# Survey123 Case Viewer
+
+A React + Vite application that connects to ArcGIS Online (Survey123 feature layer) using the ArcGIS Maps SDK for JavaScript. Users can filter responses by case number and/or date range, browse the results in a table, and print directly from the browser.
+
+## Prerequisites
+
+- Node.js 18+
+- An ArcGIS Online feature layer that stores Survey123 responses
+
+## Getting started
+
+1. Install dependencies:
+
+   ```bash
+   npm install
+   ```
+
+2. Copy the environment template and fill in the details for your Survey123 layer:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   Required values:
+
+   - `VITE_SURVEY_LAYER_URL` – REST endpoint for the Survey123 feature layer (typically the `/FeatureServer/0` URL)
+   - `VITE_CASE_NUMBER_FIELD` – Name of the attribute used for case numbers
+   - `VITE_DATE_FIELD` – Date field to filter on (often `CreationDate`)
+
+   Optional values:
+
+   - `VITE_DISPLAY_FIELDS` – Comma-separated list of attributes to show (defaults to all fields returned)
+   - `VITE_MAX_RECORDS` – Limit for records returned per query
+   - `VITE_ORDER_BY` – Field ordering (e.g. `CreationDate DESC`)
+
+3. Start the development server:
+
+   ```bash
+   npm run dev
+   ```
+
+4. Build for production:
+
+   ```bash
+   npm run build
+   ```
+
+## Features
+
+- Uses the ArcGIS Maps SDK (`@arcgis/core`) to query Survey123 data
+- Lightweight filters for case number and date range
+- Dynamic table that adapts to the fields returned by the service
+- Print-friendly layout using the browser’s native `window.print()`
