@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import './App.css'
 import { querySurveyRecords } from './services/surveyService'
+import './App.css'
+import esriConfig from '@arcgis/core/config'
 
 const displayFields =
   import.meta.env.VITE_DISPLAY_FIELDS?.split(',')
@@ -11,6 +12,10 @@ const layerUrl = import.meta.env.VITE_SURVEY_LAYER_URL ?? ''
 const caseField = import.meta.env.VITE_CASE_NUMBER_FIELD ?? ''
 const dateField = import.meta.env.VITE_DATE_FIELD ?? 'CreationDate'
 const envOrderBy = import.meta.env.VITE_ORDER_BY
+const portalUrl = (import.meta.env.VITE_ARCGIS_PORTAL_URL ?? 'https://www.arcgis.com').trim()
+const clientId = import.meta.env.VITE_ARCGIS_CLIENT_ID ?? ''
+esriConfig.apiKey = import.meta.env.ESRI_API_KEY
+
 
 const layerConfig = {
   layerUrl,
@@ -19,6 +24,8 @@ const layerConfig = {
   displayFields,
   maxRecords: Number.parseInt(import.meta.env.VITE_MAX_RECORDS ?? '1000', 10) || 1000,
   orderBy: envOrderBy ?? (dateField ? `${dateField} DESC` : ''),
+  portalUrl,
+  clientId,
 }
 
 const initialFilters = {
@@ -34,10 +41,14 @@ function App() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [lastUpdated, setLastUpdated] = useState(null)
+  const [authStatus, setAuthStatus] = useState(
+    layerConfig.clientId ? 'checking' : 'disabled'
+  )
 
   const canQuery = Boolean(layerConfig.layerUrl)
   const caseFilterEnabled = Boolean(layerConfig.caseField)
   const dateFilterEnabled = Boolean(layerConfig.dateField)
+  const authEnabled = authStatus !== 'disabled'
 
   const columns = useMemo(() => {
     const fieldMap = new Map(fields.map((field) => [field.name, field]))
@@ -72,9 +83,27 @@ function App() {
     }, {})
   }, [fields])
 
+  useEffect(() => {
+    let cancelled = false
+
+    if (!layerConfig.clientId) {
+      setAuthStatus('disabled')
+      return
+    }
+
+    return () => {
+      cancelled = true
+    }
+  }, [layerConfig.clientId, layerConfig.portalUrl])
+
   const fetchRecords = useCallback(
     async (filterOptions) => {
       if (!canQuery) {
+        return
+      }
+
+      if (authEnabled && authStatus !== 'authenticated') {
+        setError('Sign in to ArcGIS Online to view survey data.')
         return
       }
 
@@ -100,23 +129,31 @@ function App() {
         setLastUpdated(new Date())
       } catch (err) {
         console.error(err)
-        setError(
-          err instanceof Error
-            ? err.message
-            : 'Something went wrong while loading survey data.'
-        )
+        const message =
+          err?.details?.httpStatus === 499
+            ? 'ArcGIS authentication required to access this survey layer.'
+            : err instanceof Error
+              ? err.message
+              : 'Something went wrong while loading survey data.'
+        setError(message)
       } finally {
         setLoading(false)
       }
     },
-    [canQuery]
+    [authEnabled, authStatus, canQuery]
   )
 
   useEffect(() => {
-    if (canQuery) {
-      fetchRecords(initialFilters)
+    if (!canQuery) {
+      return
     }
-  }, [canQuery, fetchRecords])
+
+    if (authEnabled && authStatus !== 'authenticated') {
+      return
+    }
+
+    fetchRecords({ ...initialFilters })
+  }, [authEnabled, authStatus, canQuery, fetchRecords])
 
   const handleChange = (event) => {
     const { name, value } = event.target
@@ -152,12 +189,43 @@ function App() {
   const handleReset = async () => {
     setFilters({ ...initialFilters })
     setError('')
-    await fetchRecords(initialFilters)
+    await fetchRecords({ ...initialFilters })
   }
 
   const handlePrint = () => {
     window.print()
   }
+
+  const handleSignIn = async () => {
+    setError('')
+
+    try {
+      setAuthStatus('authenticating')
+      await signInToArcGIS(layerConfig.portalUrl)
+      setAuthStatus('authenticated')
+      await fetchRecords(filters)
+    } catch (err) {
+      console.error(err)
+      setAuthStatus('unauthenticated')
+      if (err?.message?.includes('User closed the popup')) {
+        setError('Sign-in was cancelled. Try again to view protected survey data.')
+      } else {
+        setError('ArcGIS sign-in failed.')
+      }
+    }
+  }
+
+  const handleSignOut = async () => {
+    signOutOfArcGIS()
+    setAuthStatus('unauthenticated')
+    setRecords([])
+    setFields([])
+    setLastUpdated(null)
+  }
+
+  const showSignInButton =
+    authEnabled &&
+    (authStatus === 'unauthenticated' || authStatus === 'error' || authStatus === 'checking')
 
   return (
     <div className="app">
@@ -169,14 +237,41 @@ function App() {
             results.
           </p>
         </div>
-        <button type="button" className="button button--secondary" onClick={handlePrint}>
-          Print
-        </button>
+        <div className="app__actions">
+          {authEnabled && authStatus === 'authenticated' && (
+            <button type="button" className="button button--ghost" onClick={handleSignOut}>
+              Sign out
+            </button>
+          )}
+          {showSignInButton && (
+            <button
+              type="button"
+              className="button button--secondary"
+              onClick={handleSignIn}
+              disabled={authStatus === 'authenticating' || authStatus === 'checking'}
+            >
+              {authStatus === 'authenticating' ? 'Signing in…' : 'Sign in'}
+            </button>
+          )}
+          <button type="button" className="button button--secondary" onClick={handlePrint}>
+            Print
+          </button>
+        </div>
       </header>
 
       {!canQuery && (
         <div className="alert alert--warning">
           Configure the ArcGIS layer URL in <code>.env</code> before querying data.
+        </div>
+      )}
+
+      {authEnabled && authStatus === 'checking' && (
+        <div className="alert alert--info">Checking ArcGIS sign-in status…</div>
+      )}
+
+      {authEnabled && authStatus === 'unauthenticated' && (
+        <div className="alert alert--info">
+          This Survey123 layer is protected. Sign in to ArcGIS Online to load responses.
         </div>
       )}
 
@@ -225,14 +320,20 @@ function App() {
         </div>
 
         <div className="filter-form__actions">
-          <button className="button" type="submit" disabled={loading || !canQuery}>
+          <button
+            className="button"
+            type="submit"
+            disabled={
+              loading || !canQuery || (authEnabled && authStatus !== 'authenticated')
+            }
+          >
             {loading ? 'Loading…' : 'Apply filters'}
           </button>
           <button
             className="button button--ghost"
             type="button"
             onClick={handleReset}
-            disabled={loading}
+            disabled={loading || (authEnabled && authStatus !== 'authenticated')}
           >
             Reset
           </button>

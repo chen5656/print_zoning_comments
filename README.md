@@ -32,6 +32,9 @@ A React + Vite application that connects to ArcGIS Online (Survey123 feature lay
    - `VITE_DISPLAY_FIELDS` – Comma-separated list of attributes to show (defaults to all fields returned)
    - `VITE_MAX_RECORDS` – Limit for records returned per query
    - `VITE_ORDER_BY` – Field ordering (e.g. `CreationDate DESC`)
+   - `VITE_ARCGIS_PORTAL_URL` – ArcGIS portal hostname (defaults to `https://www.arcgis.com`)
+   - `VITE_ARCGIS_CLIENT_ID` – OAuth app ID (required if the survey layer is secured)
+   - `VITE_ARCGIS_AUTH_POPUP` / `VITE_ARCGIS_POPUP_CALLBACK_URL` – Tweak the OAuth flow (pop-up vs redirect)
 
 3. Start the development server:
 
@@ -50,4 +53,5 @@ A React + Vite application that connects to ArcGIS Online (Survey123 feature lay
 - Uses the ArcGIS Maps SDK (`@arcgis/core`) to query Survey123 data
 - Lightweight filters for case number and date range
 - Dynamic table that adapts to the fields returned by the service
+- Built-in ArcGIS OAuth sign-in prompt for secured layers
 - Print-friendly layout using the browser’s native `window.print()`

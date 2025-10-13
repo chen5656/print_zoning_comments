@@ -49,6 +49,4 @@ export function signIn(portalUrl) {
 
 export function signOut() {
   IdentityManager.destroyCredentials()
-  IdentityManager.destroySessionCookies()
-  registered = false
 }
