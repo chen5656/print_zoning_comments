@@ -336,7 +336,7 @@
 .case-card__response-position {
   font-size: 1rem;
   font-weight: 600;
-  color: #b91c1c;
+  color: #020202;
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }
@@ -471,6 +471,9 @@
   .app {
     padding: 0;
   }
+  .hide_in_print {
+    display: none !important;
+  } 
 
   .app__header button,
   .filter-form,

@@ -8,7 +8,6 @@ function App() {
   const [fileName, setFileName] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [lastUpdated, setLastUpdated] = useState(null)
   const [caseMetadata, setCaseMetadata] = useState(() => new Map())
   const [metadataLoading, setMetadataLoading] = useState(false)
   const [metadataError, setMetadataError] = useState('')
@@ -22,14 +21,6 @@ function App() {
     [records, fieldNames.caseNumber]
   )
   const canGroupByCase = Boolean(fieldNames.caseNumber)
-  const caseCount = groupedCases.length
-  const resultsSummary = loading
-    ? 'Processing CSV...'
-    : hasData
-    ? canGroupByCase
-      ? `Showing ${records.length} response${records.length === 1 ? '' : 's'} across ${caseCount} case${caseCount === 1 ? '' : 's'}`
-      : `Showing ${records.length} record${records.length === 1 ? '' : 's'}`
-    : 'No records loaded yet'
 
   useEffect(() => {
     if (!canGroupByCase || groupedCases.length === 0) {
@@ -71,15 +62,6 @@ function App() {
 
         setCaseMetadata(metadata)
 
-        if (failures.length > 0) {
-          const failedCount = failures.length
-          const totalCount = entries.length
-          const message =
-            failedCount === totalCount
-              ? 'Unable to load case details from the GIS service.'
-              : 'Some case details could not be retrieved from the GIS service.'
-          setMetadataError(message)
-        }
       })
       .catch((err) => {
         if (isCancelled || err?.name === 'AbortError') {
@@ -151,14 +133,12 @@ function App() {
         setHeaders(parsedHeaders)
         setRecords(parsedRecords)
         setFileName(file.name)
-        setLastUpdated(new Date())
       } catch (err) {
         console.error(err)
         setError(err instanceof Error ? err.message : 'Failed to read the CSV file.')
         setHeaders([])
         setRecords([])
         setFileName('')
-        setLastUpdated(null)
       } finally {
         setLoading(false)
         if (fileInputRef.current) {
@@ -183,7 +163,6 @@ function App() {
     setRecords([])
     setFileName('')
     setError('')
-    setLastUpdated(null)
     setCaseMetadata(new Map())
     setMetadataError('')
     setMetadataLoading(false)
@@ -202,8 +181,8 @@ function App() {
     <div className="app">
       <header className="app__header">
         <div>
-          <h1>Printable zoning comments</h1>
-          <p className="app__subtitle">
+          <h1>Zoning Response Case Comments</h1>
+          <p className="app__subtitle hide_in_print" >
             Upload the exported CSV to review case responses and generate printable packets.
           </p>
         </div>
@@ -264,16 +243,6 @@ function App() {
       </form>
 
       <section className="results">
-        <header className="results__header">
-          <span>{resultsSummary}</span>
-          {lastUpdated && (
-            <span className="results__timestamp">
-              Loaded {lastUpdated.toLocaleString()}
-              {fileName ? ` from ${fileName}` : ''}
-            </span>
-          )}
-        </header>
-
         <div className="results__content">
           {hasData ? (
             canGroupByCase ? (
