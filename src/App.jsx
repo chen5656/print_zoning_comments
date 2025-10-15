@@ -459,7 +459,6 @@ function resolveFieldNames(headers) {
       city: null,
       state: null,
       postalCode: null,
-      country: null,
       comment: null,
     }
   }
@@ -528,7 +527,6 @@ function resolveFieldNames(headers) {
     city: findField(['City', 'Municipality', 'Town']),
     state: findField(['State', 'Province', 'Region']),
     postalCode: findField(['Zip', 'Zip Code', 'Postal Code', 'Post Code']),
-    country: findField(['Country']),
     comment: findField(
       [
         'Comment',
@@ -646,7 +644,6 @@ function buildAddressLines(record, fieldNames) {
   const primary = getRecordValue(record, fieldNames?.address)
   const secondary = getRecordValue(record, fieldNames?.address2)
   const cityStatePostal = buildCityStatePostalLine(record, fieldNames)
-  const country = getRecordValue(record, fieldNames?.country)
 
   if (primary) {
     lines.push(primary)
@@ -656,9 +653,6 @@ function buildAddressLines(record, fieldNames) {
   }
   if (cityStatePostal) {
     lines.push(cityStatePostal)
-  }
-  if (country) {
-    lines.push(country)
   }
 
   return lines
