@@ -412,12 +412,9 @@ function buildCaseDetails(group, fieldNames, metadata) {
     addressLines: buildAddressLines(record, fieldNames),
   }))
 
-  const summaryTitle = (caseName || '').trim()
-
   return {
     caseKey: group.caseKey,
     caseValue: group.caseValue,
-    caseTitle: summaryTitle,
     headerItems,
     summaryLines,
     responses,
