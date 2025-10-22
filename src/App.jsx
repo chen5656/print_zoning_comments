@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Document, Page, StyleSheet, Text, View, pdf } from '@react-pdf/renderer'
 import './App.css'
 import { fetchCaseMetadataForEntries } from './services/caseMetadataService'
+
+const EMPTY_FIELD_PLACEHOLDER = '—'
 
 function App() {
   const [headers, setHeaders] = useState([])
@@ -11,6 +14,7 @@ function App() {
   const [caseMetadata, setCaseMetadata] = useState(() => new Map())
   const [metadataLoading, setMetadataLoading] = useState(false)
   const [metadataError, setMetadataError] = useState('')
+  const [generatingPdf, setGeneratingPdf] = useState(false)
   const fileInputRef = useRef(null)
 
   const columns = useMemo(() => headers, [headers])
@@ -166,16 +170,74 @@ function App() {
     setCaseMetadata(new Map())
     setMetadataError('')
     setMetadataLoading(false)
+    setGeneratingPdf(false)
     if (fileInputRef.current) {
       fileInputRef.current.value = ''
     }
   }, [])
 
-  const handlePrint = useCallback(() => {
-    if (hasData) {
-      window.print()
+  const handlePrint = useCallback(async () => {
+    if (!hasData || generatingPdf) {
+      return
     }
-  }, [hasData])
+
+    setGeneratingPdf(true)
+    try {
+      const generatedAt = new Date()
+
+      let docDefinition
+
+      if (canGroupByCase) {
+        const caseEntries = groupedCases
+          .map((group) =>
+            buildCaseDetails(group, fieldNames, caseMetadata.get(group.caseKey) ?? null)
+          )
+          .filter(Boolean)
+
+        docDefinition = (
+          <CasePdfDocument
+            cases={caseEntries}
+            sourceFileName={fileName}
+            generatedAt={generatedAt}
+          />
+        )
+      } else {
+        docDefinition = (
+          <FlatTablePdfDocument
+            columns={columns}
+            records={records}
+            sourceFileName={fileName}
+            generatedAt={generatedAt}
+          />
+        )
+      }
+
+      const blob = await pdf(docDefinition).toBlob()
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = buildPdfFileName(fileName)
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      URL.revokeObjectURL(url)
+    } catch (err) {
+      console.error('Failed to generate PDF document.', err)
+      setError('Unable to generate PDF. Please try again.')
+    } finally {
+      setGeneratingPdf(false)
+    }
+  }, [
+    canGroupByCase,
+    caseMetadata,
+    columns,
+    fieldNames,
+    fileName,
+    generatingPdf,
+    groupedCases,
+    hasData,
+    records,
+  ])
 
   return (
     <div className="app">
@@ -192,9 +254,9 @@ function App() {
             className="button"
             type="button"
             onClick={handlePrint}
-            disabled={!hasData || loading}
+            disabled={!hasData || loading || metadataLoading || generatingPdf}
           >
-            Print cases
+            {generatingPdf ? 'Generating PDF...' : 'Download cases PDF'}
           </button>
           <button
             className="button button--ghost"
@@ -303,8 +365,8 @@ function App() {
   )
 }
 
-function CasePrintGroup({ group, fieldNames, metadata }) {
-  if (!group || group.records.length === 0) {
+function buildCaseDetails(group, fieldNames, metadata) {
+  if (!group || !group.records || group.records.length === 0) {
     return null
   }
 
@@ -326,12 +388,12 @@ function CasePrintGroup({ group, fieldNames, metadata }) {
   const headerItems = [
     {
       label: 'Case Number',
-      value: group.caseValue || '—',
+      value: group.caseValue || EMPTY_FIELD_PLACEHOLDER,
       emphasis: true,
     },
-    { label: 'PC Hearing Date', value: pcHearingDate || '—' },
-    { label: 'CC Hearing Date', value: ccHearingDate || '—' },
-    { label: 'Planner Name', value: plannerName || '—' },
+    { label: 'PC Hearing Date', value: pcHearingDate || EMPTY_FIELD_PLACEHOLDER },
+    { label: 'CC Hearing Date', value: ccHearingDate || EMPTY_FIELD_PLACEHOLDER },
+    { label: 'Planner Name', value: plannerName || EMPTY_FIELD_PLACEHOLDER },
   ]
 
   const summaryLines = []
@@ -339,6 +401,37 @@ function CasePrintGroup({ group, fieldNames, metadata }) {
     summaryLines.push({ id: 'caseDescription', type: 'text', text: caseDescription })
   }
 
+  const responses = group.records.map((record, index) => ({
+    id: `${group.caseKey}-response-${index}`,
+    respondentName: getRespondentName(record, fieldNames),
+    creationDate: getRecordValue(record, fieldNames.creationDate),
+    position: getRecordValue(record, fieldNames.position),
+    email: getRecordValue(record, fieldNames.email),
+    phone: getRecordValue(record, fieldNames.phone),
+    comment: getRecordValue(record, fieldNames.comment),
+    addressLines: buildAddressLines(record, fieldNames),
+  }))
+
+  const summaryTitle = (caseName || '').trim()
+
+  return {
+    caseKey: group.caseKey,
+    caseValue: group.caseValue,
+    caseTitle: summaryTitle,
+    headerItems,
+    summaryLines,
+    responses,
+  }
+}
+
+function CasePrintGroup({ group, fieldNames, metadata }) {
+  const caseDetails = buildCaseDetails(group, fieldNames, metadata)
+
+  if (!caseDetails) {
+    return null
+  }
+
+  const { headerItems, summaryLines, responses } = caseDetails
 
   return (
     <section className="case-card">
@@ -381,60 +474,472 @@ function CasePrintGroup({ group, fieldNames, metadata }) {
         </div>
       )}
       <div className="case-card__responses">
-        {group.records.map((record, index) => {
-          const respondentName = getRespondentName(record, fieldNames)
-          const creationDate = getRecordValue(record, fieldNames.creationDate)
-          const position = getRecordValue(record, fieldNames.position)
-          const email = getRecordValue(record, fieldNames.email)
-          const phone = getRecordValue(record, fieldNames.phone)
-          const comment = getRecordValue(record, fieldNames.comment)
-          const addressLines = buildAddressLines(record, fieldNames)
-
-          return (
-            <article key={`${group.caseKey}-response-${index}`} className="case-card__response">
-              <div className="case-card__response-left">
-                {respondentName && (
-                  <span className="case-card__response-name">{respondentName}</span>
-                )}
-                {creationDate && (
-                  <span className="case-card__response-date">{creationDate}</span>
-                )}
-              </div>
-              <div className="case-card__response-card">
-                {position && <div className="case-card__response-position">{position}</div>}
-                {(email || phone) && (
-                  <div className="case-card__response-contacts">
-                    {email && (
-                      <div className="case-card__response-contact">
-                        <span className="case-card__detail-label">Email</span>
-                        <span className="case-card__detail-value">{email}</span>
-                      </div>
-                    )}
-                    {phone && (
-                      <div className="case-card__response-contact">
-                        <span className="case-card__detail-label">Phone</span>
-                        <span className="case-card__detail-value">{phone}</span>
-                      </div>
-                    )}
-                  </div>
-                )}
-                {addressLines.length > 0 && (
-                  <address className="case-card__response-address">
-                    {addressLines.map((line, lineIndex) => (
-                      <span key={`${group.caseKey}-response-${index}-address-${lineIndex}`}>
-                        {line}
-                      </span>
-                    ))}
-                  </address>
-                )}
-                {comment && <p className="case-card__comment">{comment}</p>}
-              </div>
-            </article>
-          )
-        })}
+        {responses.map((response) => (
+          <article key={response.id} className="case-card__response">
+            <div className="case-card__response-left">
+              {response.respondentName && (
+                <span className="case-card__response-name">{response.respondentName}</span>
+              )}
+              {response.creationDate && (
+                <span className="case-card__response-date">{response.creationDate}</span>
+              )}
+            </div>
+            <div className="case-card__response-card">
+              {response.position && (
+                <div className="case-card__response-position">{response.position}</div>
+              )}
+              {(response.email || response.phone) && (
+                <div className="case-card__response-contacts">
+                  {response.email && (
+                    <div className="case-card__response-contact">
+                      <span className="case-card__detail-label">Email</span>
+                      <span className="case-card__detail-value">{response.email}</span>
+                    </div>
+                  )}
+                  {response.phone && (
+                    <div className="case-card__response-contact">
+                      <span className="case-card__detail-label">Phone</span>
+                      <span className="case-card__detail-value">{response.phone}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+              {response.addressLines.length > 0 && (
+                <address className="case-card__response-address">
+                  {response.addressLines.map((line, lineIndex) => (
+                    <span key={`${response.id}-address-${lineIndex}`}>{line}</span>
+                  ))}
+                </address>
+              )}
+              {response.comment && <p className="case-card__comment">{response.comment}</p>}
+            </div>
+          </article>
+        ))}
       </div>
     </section>
   )
+}
+
+function CasePdfDocument({ cases, sourceFileName, generatedAt }) {
+  return (
+    <Document>
+      <Page size="LETTER" style={pdfStyles.page}>
+        <PdfDocumentHeader sourceFileName={sourceFileName} generatedAt={generatedAt} />
+        {cases.length === 0 ? (
+          <Text style={pdfStyles.noResponses}>No case data available.</Text>
+        ) : (
+          cases.map((caseData) => <CasePdfSection key={caseData.caseKey} caseData={caseData} />)
+        )}
+      </Page>
+    </Document>
+  )
+}
+
+function FlatTablePdfDocument({ columns, records, sourceFileName, generatedAt }) {
+  return (
+    <Document>
+      <Page size="LETTER" style={pdfStyles.page}>
+        <PdfDocumentHeader sourceFileName={sourceFileName} generatedAt={generatedAt} />
+        {columns.length === 0 ? (
+          <Text style={pdfStyles.noResponses}>No column data available.</Text>
+        ) : (
+          <View style={pdfStyles.table}>
+            <View style={[pdfStyles.tableRow, pdfStyles.tableHeaderRow]}>
+              {columns.map((column) => (
+                <Text key={column} style={[pdfStyles.tableCell, pdfStyles.tableHeaderCell]}>
+                  {column}
+                </Text>
+              ))}
+            </View>
+            {records.length === 0 ? (
+              <Text style={pdfStyles.noResponses}>No records available.</Text>
+            ) : (
+              records.map((record, rowIndex) => (
+                <View key={`row-${rowIndex}`} style={pdfStyles.tableRow}>
+                  {columns.map((column) => (
+                    <Text key={`${rowIndex}-${column}`} style={pdfStyles.tableCell}>
+                      {formatCellValue(record[column])}
+                    </Text>
+                  ))}
+                </View>
+              ))
+            )}
+          </View>
+        )}
+      </Page>
+    </Document>
+  )
+}
+
+function CasePdfSection({ caseData }) {
+  const { caseTitle, headerItems, summaryLines, responses } = caseData
+  const hasSummaryContent = Boolean(caseTitle) || summaryLines.length > 0
+  const hasResponses = responses.length > 0
+
+  return (
+    <View style={pdfStyles.caseSection}>
+      <View style={pdfStyles.caseHeader}>
+        <View style={pdfStyles.caseMetaRow}>
+          {headerItems.map((item, index) => (
+            <View
+              key={item.label}
+              style={[
+                pdfStyles.caseMetaItem,
+                index < headerItems.length - 1 && pdfStyles.caseMetaItemDivider,
+              ]}
+            >
+              <Text style={pdfStyles.caseMetaLabel}>{item.label}</Text>
+              <Text
+                style={[
+                  pdfStyles.caseMetaValue,
+                  item.emphasis && pdfStyles.caseMetaValueEmphasis,
+                ]}
+              >
+                {item.value || EMPTY_FIELD_PLACEHOLDER}
+              </Text>
+              {item.secondaryValue ? (
+                <Text style={pdfStyles.caseMetaSubvalue}>
+                  {item.secondaryLabel
+                    ? `${item.secondaryLabel}: ${item.secondaryValue}`
+                    : item.secondaryValue}
+                </Text>
+              ) : null}
+            </View>
+          ))}
+        </View>
+      </View>
+
+      {hasSummaryContent && (
+        <View
+          style={[
+            pdfStyles.summaryContainer,
+            hasResponses && pdfStyles.summaryContainerWithDivider,
+          ]}
+        >
+          {caseTitle ? (
+            <Text
+              style={[
+                pdfStyles.summaryTitle,
+                summaryLines.length === 0 && pdfStyles.summaryItemLast,
+              ]}
+            >
+              {caseTitle}
+            </Text>
+          ) : null}
+          {summaryLines.map((line, index) => {
+            const isLast = index === summaryLines.length - 1
+            const baseStyle =
+              line.type === 'title' ? pdfStyles.summaryTitle : pdfStyles.summaryText
+            return (
+              <Text
+                key={line.id}
+                style={[baseStyle, isLast && pdfStyles.summaryItemLast]}
+              >
+                {line.text}
+              </Text>
+            )
+          })}
+        </View>
+      )}
+
+      <View style={pdfStyles.responsesContainer}>
+        {hasResponses ? (
+          responses.map((response, index) => (
+            <View
+              key={response.id}
+              style={[
+                pdfStyles.responseRow,
+                index === 0 && pdfStyles.responseRowFirst,
+              ]}
+            >
+              <View style={pdfStyles.responseLeft}>
+                {response.respondentName ? (
+                  <Text style={pdfStyles.responseName}>{response.respondentName}</Text>
+                ) : null}
+                {response.creationDate ? (
+                  <Text style={pdfStyles.responseDate}>{response.creationDate}</Text>
+                ) : null}
+              </View>
+              <View style={pdfStyles.responseCard}>
+                {response.position ? (
+                  <Text style={pdfStyles.responsePosition}>{response.position}</Text>
+                ) : null}
+                {(response.email || response.phone) && (
+                  <View style={pdfStyles.responseContacts}>
+                    {response.email ? (
+                      <View style={pdfStyles.responseContact}>
+                        <Text style={pdfStyles.contactLabel}>Email</Text>
+                        <Text style={pdfStyles.contactValue}>{response.email}</Text>
+                      </View>
+                    ) : null}
+                    {response.phone ? (
+                      <View style={pdfStyles.responseContact}>
+                        <Text style={pdfStyles.contactLabel}>Phone</Text>
+                        <Text style={pdfStyles.contactValue}>{response.phone}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                )}
+                {response.addressLines.length > 0 ? (
+                  <View style={pdfStyles.addressBlock}>
+                    {response.addressLines.map((line, lineIndex) => (
+                      <Text
+                        key={`${response.id}-address-${lineIndex}`}
+                        style={pdfStyles.addressLine}
+                      >
+                        {line}
+                      </Text>
+                    ))}
+                  </View>
+                ) : null}
+                {response.comment ? (
+                  <Text style={pdfStyles.comment}>{response.comment}</Text>
+                ) : null}
+              </View>
+            </View>
+          ))
+        ) : (
+          <Text style={pdfStyles.noResponses}>No survey responses found for this case.</Text>
+        )}
+      </View>
+    </View>
+  )
+}
+
+function PdfDocumentHeader({ sourceFileName, generatedAt }) {
+  return (
+    <View style={pdfStyles.header}>
+      <Text style={pdfStyles.title}>Zoning Response Case Comments</Text>
+    </View>
+  )
+}
+
+const pdfStyles = StyleSheet.create({
+  page: {
+    padding: 36,
+    fontFamily: 'Helvetica',
+    fontSize: 11,
+    lineHeight: 1.4,
+    color: '#1f2933',
+  },
+  header: {
+    marginBottom: 24,
+  },
+  title: {
+    fontSize: 20,
+    fontWeight: 'bold',
+    color: '#0f172a',
+  },
+  subtitle: {
+    fontSize: 10,
+    color: '#52606d',
+    marginTop: 4,
+  },
+  caseSection: {
+    marginBottom: 24,
+    border: '1 solid #e3dec1',
+    borderRadius: 8,
+    backgroundColor: '#fffbea',
+    overflow: 'hidden',
+  },
+  caseHeader: {
+    backgroundColor: '#fff3c4',
+    borderBottom: '1 solid #e3dec1',
+  },
+  caseMetaRow: {
+    flexDirection: 'row',
+    flexWrap: 'nowrap',
+    alignItems: 'stretch',
+  },
+  caseMetaItem: {
+    flexGrow: 1,
+    flexBasis: 0,
+    paddingHorizontal: 14,
+    paddingVertical: 18,
+    flexDirection: 'column',
+  },
+  caseMetaItemDivider: {
+    borderRight: '1 solid #e3dec1',
+  },
+  caseMetaLabel: {
+    fontSize: 8,
+    color: '#52606d',
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    marginBottom: 4,
+  },
+  caseMetaValue: {
+    fontSize: 12,
+    fontWeight: 'bold',
+    color: '#0f172a',
+    marginBottom: 2,
+  },
+  caseMetaValueEmphasis: {
+    fontSize: 16,
+    letterSpacing: 0.5,
+    fontWeight: '700',
+  },
+  caseMetaSubvalue: {
+    fontSize: 10,
+    color: '#475569',
+    marginTop: 4,
+  },
+  summaryContainer: {
+    paddingHorizontal: 18,
+    paddingVertical: 16,
+    backgroundColor: '#fffdf5',
+  },
+  summaryContainerWithDivider: {
+    borderBottom: '1 solid #e3dec1',
+  },
+  summaryTitle: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#0f172a',
+    marginBottom: 8,
+  },
+  summaryText: {
+    fontSize: 11,
+    lineHeight: 1.5,
+    color: '#243b53',
+    marginBottom: 8,
+  },
+  summaryItemLast: {
+    marginBottom: 0,
+  },
+  responsesContainer: {
+    backgroundColor: '#fffef8',
+    paddingBottom: 16,
+  },
+  responseRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    paddingVertical: 16,
+    paddingHorizontal: 18,
+    borderTop: '1 solid #e3dec1',
+    backgroundColor: '#fffef8',
+  },
+  responseRowFirst: {
+    borderTop: 'none',
+  },
+  responseLeft: {
+    width: 140,
+    paddingRight: 16,
+    justifyContent: 'flex-start',
+    flexDirection: 'column',
+  },
+  responseName: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#0f172a',
+    marginBottom: 4,
+  },
+  responseDate: {
+    fontSize: 9,
+    color: '#64748b',
+  },
+  responseCard: {
+    flex: 1,
+    border: '1 solid #d8dee4',
+    borderRadius: 10,
+    backgroundColor: '#ffffff',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  responsePosition: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#020202',
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    marginBottom: 6,
+  },
+  responseContacts: {
+    marginTop: 6,
+    flexDirection: 'column',
+  },
+  responseContact: {
+    marginBottom: 6,
+    flexDirection: 'column',
+  },
+  contactLabel: {
+    fontSize: 8,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    color: '#52606d',
+    marginBottom: 2,
+  },
+  contactValue: {
+    fontSize: 11,
+    color: '#243b53',
+  },
+  addressBlock: {
+    marginTop: 6,
+    flexDirection: 'column',
+  },
+  addressLine: {
+    fontSize: 10,
+    color: '#1f2933',
+    marginBottom: 2,
+  },
+  noResponses: {
+    padding: 18,
+    fontSize: 11,
+    fontStyle: 'italic',
+    color: '#52606d',
+  },
+  comment: {
+    marginTop: 8,
+    fontSize: 11,
+    lineHeight: 1.5,
+    color: '#1f2933',
+  },
+  table: {
+    marginTop: 12,
+  },
+  tableRow: {
+    flexDirection: 'row',
+    borderBottom: '1 solid #e0e0e0',
+    paddingVertical: 6,
+  },
+  tableHeaderRow: {
+    backgroundColor: '#f2f2f2',
+  },
+  tableCell: {
+    flexGrow: 1,
+    fontSize: 10,
+    paddingRight: 8,
+  },
+  tableHeaderCell: {
+    fontWeight: 'bold',
+  },
+})
+
+function buildPdfFileName(sourceFileName) {
+  if (!sourceFileName) {
+    return 'zoning-comments.pdf'
+  }
+
+  const baseName = sourceFileName.replace(/\.[^/.]+$/, '')
+  const sanitized = baseName
+    .replace(/[^a-zA-Z0-9-_]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '')
+
+  const finalName = sanitized || 'zoning-comments'
+  return `${finalName}-comments.pdf`
+}
+
+function formatGeneratedAt(date) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
+    return ''
+  }
+
+  try {
+    return date.toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' })
+  } catch (_error) {
+    return date.toLocaleString()
+  }
 }
 
 function resolveFieldNames(headers) {
