@@ -244,6 +244,45 @@
   white-space: pre-wrap;
 }
 
+.case-card__top-value-container {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 1.5rem;
+}
+
+.case-card__edit-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.25rem;
+  border: 1px solid #cbd2d9;
+  border-radius: 0.25rem;
+  background: #ffffff;
+  color: #64748b;
+  cursor: pointer;
+  transition: all 120ms ease;
+  opacity: 0.6;
+}
+
+.case-card__edit-button:hover {
+  opacity: 1;
+  color: #2563eb;
+  border-color: #2563eb;
+  background-color: #f0f7ff;
+}
+
+.case-card__edit-input {
+  width: 100%;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.95rem;
+  border: 1px solid #2563eb;
+  border-radius: 0.35rem;
+  background-color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.1);
+  outline: none;
+}
+
 .case-card__top-subvalue {
   font-size: 0.85rem;
   color: #475569;

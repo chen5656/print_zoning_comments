@@ -12,6 +12,7 @@ function App() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [caseMetadata, setCaseMetadata] = useState(() => new Map())
+  const [userMetadataOverrides, setUserMetadataOverrides] = useState(() => new Map())
   const [metadataLoading, setMetadataLoading] = useState(false)
   const [metadataError, setMetadataError] = useState('')
   const [generatingPdf, setGeneratingPdf] = useState(false)
@@ -168,6 +169,7 @@ function App() {
     setFileName('')
     setError('')
     setCaseMetadata(new Map())
+    setUserMetadataOverrides(new Map())
     setMetadataError('')
     setMetadataLoading(false)
     setGeneratingPdf(false)
@@ -190,7 +192,12 @@ function App() {
       if (canGroupByCase) {
         const caseEntries = groupedCases
           .map((group) =>
-            buildCaseDetails(group, fieldNames, caseMetadata.get(group.caseKey) ?? null)
+            buildCaseDetails(
+              group,
+              fieldNames,
+              caseMetadata.get(group.caseKey) ?? null,
+              userMetadataOverrides.get(group.caseKey) ?? null
+            )
           )
           .filter(Boolean)
 
@@ -237,7 +244,17 @@ function App() {
     groupedCases,
     hasData,
     records,
+    userMetadataOverrides,
   ])
+
+  const handleUpdateMetadata = useCallback((caseKey, field, value) => {
+    setUserMetadataOverrides((prev) => {
+      const next = new Map(prev)
+      const current = next.get(caseKey) || {}
+      next.set(caseKey, { ...current, [field]: value })
+      return next
+    })
+  }, [])
 
   return (
     <div className="app">
@@ -324,6 +341,8 @@ function App() {
                       group={group}
                       fieldNames={fieldNames}
                       metadata={caseMetadata.get(group.caseKey) ?? null}
+                      overrides={userMetadataOverrides.get(group.caseKey) ?? null}
+                      onUpdateMetadata={handleUpdateMetadata}
                     />
                   ))}
                 </div>
@@ -365,7 +384,7 @@ function App() {
   )
 }
 
-function buildCaseDetails(group, fieldNames, metadata) {
+function buildCaseDetails(group, fieldNames, metadata, overrides) {
   if (!group || !group.records || group.records.length === 0) {
     return null
   }
@@ -379,11 +398,20 @@ function buildCaseDetails(group, fieldNames, metadata) {
   const caseDescription =
     getRecordValue(firstRecord, fieldNames.caseDescription) || metadata?.projectDescription || ''
   const pcHearingDate =
-    getRecordValue(firstRecord, fieldNames.pcHearingDate) || metadata?.pcHearingDate || ''
+    overrides?.pcHearingDate ||
+    getRecordValue(firstRecord, fieldNames.pcHearingDate) ||
+    metadata?.pcHearingDate ||
+    ''
   const ccHearingDate =
-    getRecordValue(firstRecord, fieldNames.ccHearingDate) || metadata?.ccHearingDate || ''
+    overrides?.ccHearingDate ||
+    getRecordValue(firstRecord, fieldNames.ccHearingDate) ||
+    metadata?.ccHearingDate ||
+    ''
   const plannerName =
-    getRecordValue(firstRecord, fieldNames.plannerName) || metadata?.plannerName || ''
+    overrides?.plannerName ||
+    getRecordValue(firstRecord, fieldNames.plannerName) ||
+    metadata?.plannerName ||
+    ''
 
   const headerItems = [
     {
@@ -391,9 +419,27 @@ function buildCaseDetails(group, fieldNames, metadata) {
       value: group.caseValue || EMPTY_FIELD_PLACEHOLDER,
       emphasis: true,
     },
-    { label: 'PC Hearing Date', value: pcHearingDate || EMPTY_FIELD_PLACEHOLDER },
-    { label: 'CC Hearing Date', value: ccHearingDate || EMPTY_FIELD_PLACEHOLDER },
-    { label: 'Planner Name', value: plannerName || EMPTY_FIELD_PLACEHOLDER },
+    {
+      label: 'PC Hearing Date',
+      value: pcHearingDate || EMPTY_FIELD_PLACEHOLDER,
+      isEditable: !!overrides?.pcHearingDate || !(getRecordValue(firstRecord, fieldNames.pcHearingDate) || metadata?.pcHearingDate),
+      field: 'pcHearingDate',
+      type: 'date',
+    },
+    {
+      label: 'CC Hearing Date',
+      value: ccHearingDate || EMPTY_FIELD_PLACEHOLDER,
+      isEditable: !!overrides?.ccHearingDate || !(getRecordValue(firstRecord, fieldNames.ccHearingDate) || metadata?.ccHearingDate),
+      field: 'ccHearingDate',
+      type: 'date',
+    },
+    {
+      label: 'Planner Name',
+      value: plannerName || EMPTY_FIELD_PLACEHOLDER,
+      isEditable: !!overrides?.plannerName || !(getRecordValue(firstRecord, fieldNames.plannerName) || metadata?.plannerName),
+      field: 'plannerName',
+      type: 'text',
+    },
   ]
 
   const summaryLines = []
@@ -421,14 +467,24 @@ function buildCaseDetails(group, fieldNames, metadata) {
   }
 }
 
-function CasePrintGroup({ group, fieldNames, metadata }) {
-  const caseDetails = buildCaseDetails(group, fieldNames, metadata)
+function CasePrintGroup({ group, fieldNames, metadata, overrides, onUpdateMetadata }) {
+  const caseDetails = buildCaseDetails(group, fieldNames, metadata, overrides)
 
   if (!caseDetails) {
     return null
   }
 
   const { headerItems, summaryLines, responses } = caseDetails
+  const [editingField, setEditingField] = useState(null)
+
+  const handleEditClick = (field) => {
+    setEditingField(field)
+  }
+
+  const handleInputChange = (field, value) => {
+    onUpdateMetadata(group.caseKey, field, value)
+    setEditingField(null)
+  }
 
   return (
     <section className="case-card">
@@ -439,7 +495,54 @@ function CasePrintGroup({ group, fieldNames, metadata }) {
             className={`case-card__top-item${item.emphasis ? ' case-card__top-item--emphasis' : ''}`}
           >
             <span className="case-card__top-label">{item.label}</span>
-            <span className="case-card__top-value">{item.value}</span>
+            <div className="case-card__top-value-container">
+              {editingField === item.field ? (
+                <input
+                  autoFocus
+                  type={item.type || 'text'}
+                  ref={(el) => {
+                    if (el && item.type === 'date') {
+                      // Some browsers need focus to open picker or just to be ready
+                    }
+                  }}
+                  className="case-card__edit-input"
+                  defaultValue={item.value === EMPTY_FIELD_PLACEHOLDER ? '' : item.value}
+                  onBlur={(e) => handleInputChange(item.field, e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      handleInputChange(item.field, e.target.value)
+                    } else if (e.key === 'Escape') {
+                      setEditingField(null)
+                    }
+                  }}
+                />
+              ) : (
+                <>
+                  <span className="case-card__top-value">{item.value}</span>
+                  {item.isEditable && (
+                    <button
+                      type="button"
+                      className="case-card__edit-button hide_in_print"
+                      onClick={() => handleEditClick(item.field)}
+                      title="Edit field"
+                    >
+                      <svg
+                        viewBox="0 0 24 24"
+                        width="14"
+                        height="14"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        fill="none"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path>
+                      </svg>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
             {item.secondaryValue && (
               <span className="case-card__top-subvalue">
                 {item.secondaryLabel ? (
