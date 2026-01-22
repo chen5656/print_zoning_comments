@@ -1127,7 +1127,7 @@ function resolveFieldNames(headers) {
     ),
     email: findField(['Email', 'Email Address', 'E-mail', 'Primary Email']),
     phone: findField(['Phone', 'Phone Number', 'Primary Phone', 'Contact Phone']),
-    address: findField(['Address', 'Street Address', 'Mailing Address', 'Address 1']),
+    address: findField(['Address', 'Street Address', 'Mailing Address', 'Address 1', 'field_23']),
     address2: findField(['Address 2', 'Street Address 2', 'Mailing Address 2', 'Apt/Suite']),
     city: findField(['City', 'Municipality', 'Town']),
     state: findField(['State', 'Province', 'Region']),
