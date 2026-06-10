@@ -55,3 +55,23 @@ A React + Vite application that connects to ArcGIS Online (Survey123 feature lay
 - Dynamic table that adapts to the fields returned by the service
 - Built-in ArcGIS OAuth sign-in prompt for secured layers
 - Print-friendly layout using the browser’s native `window.print()`
+
+## Deployment and Hosted Location
+
+This application is configured to build with a specific base path because it is hosted in a subdirectory: `/customgispages/zoning_response_comments_formatter/`.
+
+### What to update if the hosted location changes:
+
+1. **Vite Base Path**:
+   In [vite.config.js](file:///x:/GIS_Private/HCHEN/print_zoning_comments/vite.config.js), update the `base` property in the `defineConfig` object:
+   ```javascript
+   export default defineConfig({
+     // ... other config ...
+     base: '/new-subdirectory-path/',
+   })
+   ```
+   *Note: Ensure the path starts and ends with a forward slash (`/`). If deploying to the root of a domain, set the base path to `'/'`.*
+
+2. **ArcGIS Portal Redirect URIs**:
+   If using ArcGIS Online authentication, ensure the new URL is added to the **Redirect URIs** list in the ArcGIS Client Application settings (corresponding to the `VITE_ARCGIS_CLIENT_ID`).
+
