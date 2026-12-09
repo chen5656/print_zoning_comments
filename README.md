@@ -1,77 +1,33 @@
-# Survey123 Case Viewer
+# Zoning Response Case Comments
 
-A React + Vite application that connects to ArcGIS Online (Survey123 feature layer) using the ArcGIS Maps SDK for JavaScript. Users can filter responses by case number and/or date range, browse the results in a table, and print directly from the browser.
+A small vanilla JavaScript application for turning an ArcGIS zoning-response CSV export into a readable case review and a downloadable PDF packet.
 
-## Prerequisites
+## What it does
 
-- Node.js 18+
-- An ArcGIS Online feature layer that stores Survey123 responses
+- Reads a CSV selected in the browser; the file is not uploaded to a server.
+- Recognizes common names for case, respondent, contact, address, and comment fields.
+- Groups survey responses by case number.
+- Looks up hearing dates, planner details, and project descriptions from the configured ArcGIS REST layer.
+- Lets a user fill in missing hearing dates or planner names before exporting.
+- Downloads grouped cases or an ungrouped fallback table as a PDF.
 
-## Getting started
+## Project structure
 
-1. Install dependencies:
+- `src/main.js` owns application state and user actions.
+- `src/data.js` parses CSV data, matches columns, and builds case records.
+- `src/view.js` creates the browser interface with DOM APIs.
+- `src/pdf.js` creates PDF files with jsPDF.
+- `src/services/caseMetadataService.js` queries the ArcGIS REST endpoint with `fetch`.
+- `src/App.css` and `src/index.css` contain the existing visual design.
 
-   ```bash
-   npm install
-   ```
+There is no React, JSX, ArcGIS client SDK, or front-end framework in the application.
 
-2. Copy the environment template and fill in the details for your Survey123 layer:
+## Deployment — no build required
 
-   ```bash
-   cp .env.example .env
-   ```
+Copy `index.html` and the complete `src` directory to the destination web folder. Keep their relative folder structure unchanged. No Node.js, npm install, Vite, or build command is required.
 
-   Required values:
+The page uses browser-native JavaScript modules, so open it through a web server rather than double-clicking `index.html` as a local `file://` URL.
 
-   - `VITE_SURVEY_LAYER_URL` – REST endpoint for the Survey123 feature layer (typically the `/FeatureServer/0` URL)
-   - `VITE_CASE_NUMBER_FIELD` – Name of the attribute used for case numbers
-   - `VITE_DATE_FIELD` – Date field to filter on (often `CreationDate`)
+PDF generation loads jsPDF and its table helper from jsDelivr. The browser must be able to reach `cdn.jsdelivr.net` when the page opens.
 
-   Optional values:
-
-   - `VITE_DISPLAY_FIELDS` – Comma-separated list of attributes to show (defaults to all fields returned)
-   - `VITE_MAX_RECORDS` – Limit for records returned per query
-   - `VITE_ORDER_BY` – Field ordering (e.g. `CreationDate DESC`)
-   - `VITE_ARCGIS_PORTAL_URL` – ArcGIS portal hostname (defaults to `https://www.arcgis.com`)
-   - `VITE_ARCGIS_CLIENT_ID` – OAuth app ID (required if the survey layer is secured)
-   - `VITE_ARCGIS_AUTH_POPUP` / `VITE_ARCGIS_POPUP_CALLBACK_URL` – Tweak the OAuth flow (pop-up vs redirect)
-
-3. Start the development server:
-
-   ```bash
-   npm run dev
-   ```
-
-4. Build for production:
-
-   ```bash
-   npm run build
-   ```
-
-## Features
-
-- Uses the ArcGIS Maps SDK (`@arcgis/core`) to query Survey123 data
-- Lightweight filters for case number and date range
-- Dynamic table that adapts to the fields returned by the service
-- Built-in ArcGIS OAuth sign-in prompt for secured layers
-- Print-friendly layout using the browser’s native `window.print()`
-
-## Deployment and Hosted Location
-
-This application is configured to build with a specific base path because it is hosted in a subdirectory: `/customgispages/zoning_response_comments_formatter/`.
-
-### What to update if the hosted location changes:
-
-1. **Vite Base Path**:
-   In [vite.config.js](file:///x:/GIS_Private/HCHEN/print_zoning_comments/vite.config.js), update the `base` property in the `defineConfig` object:
-   ```javascript
-   export default defineConfig({
-     // ... other config ...
-     base: '/new-subdirectory-path/',
-   })
-   ```
-   *Note: Ensure the path starts and ends with a forward slash (`/`). If deploying to the root of a domain, set the base path to `'/'`.*
-
-2. **ArcGIS Portal Redirect URIs**:
-   If using ArcGIS Online authentication, ensure the new URL is added to the **Redirect URIs** list in the ArcGIS Client Application settings (corresponding to the `VITE_ARCGIS_CLIENT_ID`).
-
+The ArcGIS metadata layer URL and returned field mapping live at the top of `src/services/caseMetadataService.js`.
